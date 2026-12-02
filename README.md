@@ -176,8 +176,8 @@ flowchart LR
 - Docker only if you want the container path
 
 ```bash
-git clone https://github.com/your-username/real-time-fraud-detection.git
-cd real-time-fraud-detection
+git clone https://github.com/gunasekhar-7/Real-Time-Transaction-Fraud-Detection.git
+cd Real-Time-Transaction-Fraud-Detection
 ```
 
 ### 2. Download the data
