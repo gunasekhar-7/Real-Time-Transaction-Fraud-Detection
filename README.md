@@ -141,11 +141,11 @@ flowchart LR
     end
 
     subgraph Score["Decisioning"]
-        PIPE --> LGBM["LightGBM champion"]
+        PIPE --> LGBM["LightGBM + Isotonic calibration"]
         LGBM --> P{"fraud probability"}
-        P -->|"< 0.075"| A["APPROVE"]
-        P -->|"0.075–0.150"| R["MANUAL_REVIEW"]
-        P -->|">= 0.150"| D["DECLINE"]
+        P -->|"< 0.035"| A["APPROVE"]
+        P -->|"0.035–0.070"| R["MANUAL_REVIEW"]
+        P -->|">= 0.070"| D["DECLINE"]
     end
 
     subgraph Explain["Explainability"]
