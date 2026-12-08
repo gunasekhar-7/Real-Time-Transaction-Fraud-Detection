@@ -98,23 +98,27 @@ def predict_transaction(
 def predict_batch(
     payload: BatchPredictionRequest,
 ) -> BatchPredictionResponse:
-    """Score multiple transactions sequentially or in parallel."""
+    """Score multiple transactions with sequential causal features and vectorized inference."""
     predictor = get_predictor()
-    results: List[PredictionResponse] = []
+    t0 = time.perf_counter()
+    try:
+        raw_items = [tx.model_dump() for tx in payload.transactions]
+        scored = predictor.predict_batch(raw_items)
+        total_ms = (time.perf_counter() - t0) * 1000.0
+    except Exception:
+        request_logger.exception("batch_prediction_failed")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Scoring failed"
+        )
+
+    avg_latency = total_ms / max(1, len(scored))
+    per_item_ms = round(avg_latency, 2)
     approved = 0
     review = 0
     declined = 0
-    total_latency = 0.0
+    results: List[PredictionResponse] = []
 
-    for tx in payload.transactions:
-        t0 = time.perf_counter()
-        res = predictor.predict_single(
-            tx.model_dump(),
-            include_shap=False,
-        )
-        latency = (time.perf_counter() - t0) * 1000.0
-        total_latency += latency
-
+    for res in scored:
         decision = res["decision"]
         if decision == "APPROVE":
             approved += 1
@@ -130,19 +134,17 @@ def predict_batch(
                 decision=decision,
                 risk_tier=res["risk_tier"],
                 threshold_used=res["threshold_used"],
-                latency_ms=round(latency, 2),
+                latency_ms=per_item_ms,
                 explanation=None,
             )
         )
 
-    avg_latency = total_latency / max(1, len(payload.transactions))
-
     return BatchPredictionResponse(
-        total_processed=len(payload.transactions),
+        total_processed=len(results),
         approved_count=approved,
         review_count=review,
         declined_count=declined,
-        average_latency_ms=round(avg_latency, 2),
+        average_latency_ms=per_item_ms,
         results=results,
     )
 
@@ -162,6 +164,5 @@ def set_thresholds(config: ThresholdConfig) -> ThresholdConfig:
     global _active_thresholds
     _active_thresholds = config
     predictor = get_predictor()
-    predictor.approve_threshold = config.approve_threshold
-    predictor.decline_threshold = config.decline_threshold
+    predictor.update_thresholds(config.approve_threshold, config.decline_threshold)
     return _active_thresholds

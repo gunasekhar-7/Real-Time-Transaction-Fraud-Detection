@@ -6,7 +6,8 @@ import asyncio
 import json
 import logging
 import time
-from typing import List, Dict
+from collections import deque
+from typing import Deque, Dict
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 
 from src.api.schemas import AttackTriggerRequest
@@ -24,13 +25,20 @@ MAX_WS_CONNECTIONS = 100
 # Active WebSocket subscriber queues (one per connection)
 _subscriber_queues: Dict[WebSocket, asyncio.Queue] = {}
 _stream_generator = TransactionStreamGenerator(random_seed=42)
-_attack_queue: List[dict] = []
+_attack_queue: Deque[dict] = deque()
 
 # Background producer task
 _producer_task: asyncio.Task | None = None
 _producer_lock = asyncio.Lock()
 
 _logger = logging.getLogger("fraud.stream")
+
+
+async def _safe_close(ws: WebSocket, code: int = 1008, reason: str = "Slow consumer") -> None:
+    try:
+        await ws.close(code=code, reason=reason)
+    except Exception:
+        pass
 
 
 async def _broadcast_event(scored_event: dict) -> None:
@@ -52,7 +60,7 @@ async def _broadcast_event(scored_event: dict) -> None:
     for ws in disconnected:
         _subscriber_queues.pop(ws, None)
         # Close the WebSocket explicitly so the client handler doesn't hang.
-        asyncio.create_task(ws.close(code=1008, reason="Slow consumer"))
+        asyncio.create_task(_safe_close(ws))
 
 
 async def _producer_loop() -> None:
@@ -62,7 +70,7 @@ async def _producer_loop() -> None:
         while _subscriber_queues:
             # Check if an attack burst has queued items; otherwise generate standard traffic
             if _attack_queue:
-                tx_event = _attack_queue.pop(0)
+                tx_event = _attack_queue.popleft()
             else:
                 # 1.5% random fraud rate in regular stream
                 is_fraud = _stream_generator.rng.random() < 0.015

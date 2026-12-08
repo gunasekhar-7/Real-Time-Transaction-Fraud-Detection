@@ -6,6 +6,7 @@ from typing import Any, Dict, List
 
 import numpy as np
 import pandas as pd
+from sklearn.isotonic import IsotonicRegression
 from sklearn.metrics import (
     average_precision_score,
     brier_score_loss,
@@ -154,3 +155,46 @@ def compute_pr_curve(
         "recall": [round(float(recalls[i]), 4) for i in indices],
         "thresholds": [round(float(thresholds[i]), 4) for i in indices],
     }
+
+
+class IsotonicCalibrator:
+    """JSON-serializable monotonic probability calibrator via piecewise-linear interpolation."""
+
+    def __init__(self, x_thresholds: List[float], y_thresholds: List[float]) -> None:
+        if len(x_thresholds) != len(y_thresholds) or len(x_thresholds) < 2:
+            raise ValueError("Calibrator requires at least two matching (x, y) knot points")
+        self.x_thresholds = [float(x) for x in x_thresholds]
+        self.y_thresholds = [float(y) for y in y_thresholds]
+
+    @classmethod
+    def fit(cls, y_prob: np.ndarray, y_true: np.ndarray) -> "IsotonicCalibrator":
+        """Fit isotonic regression on validation predictions and binary targets."""
+        iso = IsotonicRegression(y_min=1e-4, y_max=1.0 - 1e-4, out_of_bounds="clip")
+        iso.fit(np.asarray(y_prob, dtype=float), np.asarray(y_true, dtype=int))
+        return cls(
+            x_thresholds=[round(float(x), 6) for x in iso.X_thresholds_],
+            y_thresholds=[round(float(y), 6) for y in iso.y_thresholds_],
+        )
+
+    def transform(self, probs: np.ndarray | float) -> np.ndarray:
+        """Map raw model scores onto calibrated probabilities."""
+        arr = np.asarray(probs, dtype=float)
+        return np.interp(arr, self.x_thresholds, self.y_thresholds)
+
+    def transform_one(self, prob: float) -> float:
+        """Fast scalar calibration for single-row online inference."""
+        return float(np.interp(float(prob), self.x_thresholds, self.y_thresholds))
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "method": "isotonic",
+            "x_thresholds": self.x_thresholds,
+            "y_thresholds": self.y_thresholds,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "IsotonicCalibrator":
+        return cls(
+            x_thresholds=data["x_thresholds"],
+            y_thresholds=data["y_thresholds"],
+        )

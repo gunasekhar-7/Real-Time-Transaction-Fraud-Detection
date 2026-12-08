@@ -83,3 +83,25 @@ def time_split(
     train = df[df[time_col] <= cutoff].reset_index(drop=True)
     test = df[df[time_col] > cutoff].reset_index(drop=True)
     return train, test
+
+
+def time_split_three_way(
+    df: pd.DataFrame,
+    val_frac: float = 0.15,
+    test_frac: float = 0.20,
+    time_col: str = TIME_COL,
+) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Chronological train / validation / test split.
+
+    Validation holds out a middle time slice for model selection, probability
+    calibration, and cost-threshold optimization so the final test set remains
+    strictly untouched until reporting.
+    """
+    if val_frac <= 0.0 or test_frac <= 0.0 or val_frac + test_frac >= 1.0:
+        raise ValueError("val_frac and test_frac must be positive and sum to < 1")
+    val_cutoff = df[time_col].quantile(1.0 - val_frac - test_frac)
+    test_cutoff = df[time_col].quantile(1.0 - test_frac)
+    train = df[df[time_col] <= val_cutoff].reset_index(drop=True)
+    val = df[(df[time_col] > val_cutoff) & (df[time_col] <= test_cutoff)].reset_index(drop=True)
+    test = df[df[time_col] > test_cutoff].reset_index(drop=True)
+    return train, val, test

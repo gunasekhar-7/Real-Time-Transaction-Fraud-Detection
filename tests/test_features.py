@@ -130,3 +130,23 @@ def test_single_and_batch_encoding_agree(ieee_frame):
 def test_unfitted_pipeline_refuses_to_score():
     with pytest.raises(RuntimeError):
         FeaturePipeline().transform_single({"card1": 1.0, "TransactionAmt": 5.0})
+
+
+def test_out_of_order_events_do_not_corrupt_velocity_state():
+    agg = SlidingWindowStateAggregator(window_1h_sec=3600.0, window_24h_sec=86400.0)
+    agg.update_and_extract("acct_1", 1000.0, 50.0)
+    agg.update_and_extract("acct_1", 2000.0, 100.0)
+
+    # Late arrival at t=1500 should only see t=1000, not t=2000, and must not regress last_ts.
+    late = agg.update_and_extract("acct_1", 1500.0, 25.0)
+    assert late["acct_tx_count_prior"] == 1.0
+    assert late["acct_tx_count_1h"] == 1.0
+    assert late["acct_amt_sum_24h"] == 50.0
+    assert late["acct_secs_since_prev"] == 500.0
+
+    # Subsequent in-order event at t=2500 must still compute secs_since_prev against t=2000.
+    nxt = agg.update_and_extract("acct_1", 2500.0, 10.0)
+    assert nxt["acct_tx_count_prior"] == 3.0
+    assert nxt["acct_tx_count_24h"] == 3.0
+    assert nxt["acct_amt_sum_24h"] == 175.0
+    assert nxt["acct_secs_since_prev"] == 500.0

@@ -7,7 +7,7 @@
     isPaused: false,
     selectedTx: null,
     metricsMetadata: null,
-    activeThreshold: 0.15,
+    activeThreshold: 0.07,
     kpis: {
       totalProcessed: 0,
       flagged: 0,

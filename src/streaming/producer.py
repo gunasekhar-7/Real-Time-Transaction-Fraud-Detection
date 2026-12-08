@@ -101,9 +101,10 @@ class TransactionStreamGenerator:
         row = pool.iloc[int(self.rng.integers(len(pool)))].to_dict()
         return {key: _clean(value) for key, value in row.items()}
 
-    def _payload(self, row: Dict[str, Any]) -> Dict[str, Any]:
+    def _payload(self, row: Dict[str, Any], dt_step: Optional[float] = None) -> Dict[str, Any]:
         self.tx_counter += 1
-        self._virtual_dt += self.rng.uniform(5.0, 15.0)  # ~10s between events
+        step = dt_step if dt_step is not None else float(self.rng.uniform(5.0, 15.0))
+        self._virtual_dt += step  # ~10s between events by default
         payload = {key: row.get(key) for key in CORE_KEYS}
         payload["TransactionDT"] = self._virtual_dt
         payload["transaction_id"] = f"tx_{self.tx_counter:07d}"
@@ -127,5 +128,45 @@ class TransactionStreamGenerator:
         scenario: str = "card_testing",
         num_events: int = 15,
     ) -> List[Dict[str, Any]]:
-        """Return a burst of real fraudulent transactions."""
+        """Return a scenario-specific burst of events for live dashboard demos.
+
+        - ``normal_traffic``: replays genuine non-fraudulent transactions.
+        - ``card_testing``: rapid small-amount probes sharing one card/address.
+        - ``account_takeover``: high-amount fraud events concentrated on one account.
+        - ``burst_fraud`` (or fallback): diverse real fraud rows.
+        """
+        if scenario == "normal_traffic":
+            return [self._payload(self._row(False)) for _ in range(num_events)]
+
+        events: List[Dict[str, Any]] = []
+        if scenario == "card_testing":
+            anchor = self._row(True)
+            anchor_card = anchor.get("card1") or 9500.0
+            anchor_addr = anchor.get("addr1") or 299.0
+            for _ in range(num_events):
+                row = self._row(True)
+                row["card1"] = anchor_card
+                row["addr1"] = anchor_addr
+                row["TransactionAmt"] = round(float(self.rng.uniform(1.0, 14.99)), 2)
+                events.append(self._payload(row, dt_step=float(self.rng.uniform(0.5, 2.5))))
+            return events
+
+        if scenario == "account_takeover":
+            anchor = self._row(True)
+            anchor_card = anchor.get("card1") or 9500.0
+            anchor_addr = anchor.get("addr1") or 299.0
+            for _ in range(num_events):
+                row = self._row(True)
+                row["card1"] = anchor_card
+                row["addr1"] = anchor_addr
+                row["TransactionAmt"] = round(
+                    max(
+                        float(row.get("TransactionAmt") or 0.0),
+                        float(self.rng.uniform(450.0, 2400.0)),
+                    ),
+                    2,
+                )
+                events.append(self._payload(row))
+            return events
+
         return [self._payload(self._row(True)) for _ in range(num_events)]

@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src.data.ieee import load_ieee, time_split
+from src.data.ieee import load_ieee, time_split, time_split_three_way
 from src.data.schema import ACCOUNT_COL, TARGET
 
 
@@ -74,3 +74,27 @@ def test_time_split_has_no_overlap_and_later_test(tmp_path):
 def test_time_split_rejects_bad_fraction():
     with pytest.raises(ValueError):
         time_split(pd.DataFrame({"TransactionDT": [1, 2]}), test_frac=1.5)
+
+
+def test_time_split_three_way_is_chronological_and_disjoint():
+    df = pd.DataFrame(
+        {
+            "TransactionID": list(range(1, 21)),
+            "TransactionDT": [float(i * 100) for i in range(1, 21)],
+        }
+    )
+    train, val, test = time_split_three_way(df, val_frac=0.2, test_frac=0.2)
+
+    assert len(train) + len(val) + len(test) == len(df)
+    assert train["TransactionDT"].max() < val["TransactionDT"].min()
+    assert val["TransactionDT"].max() < test["TransactionDT"].min()
+    assert set(train["TransactionID"]).isdisjoint(val["TransactionID"])
+    assert set(val["TransactionID"]).isdisjoint(test["TransactionID"])
+
+
+def test_time_split_three_way_rejects_bad_fractions():
+    df = pd.DataFrame({"TransactionDT": [1.0, 2.0, 3.0]})
+    with pytest.raises(ValueError):
+        time_split_three_way(df, val_frac=0.5, test_frac=0.5)
+    with pytest.raises(ValueError):
+        time_split_three_way(df, val_frac=0.0, test_frac=0.2)

@@ -113,3 +113,53 @@ def test_attack_queue_is_bounded():
         assert client.post("/stream/attack", json=burst).status_code == 429
     finally:
         stream_routes._attack_queue.clear()
+
+
+def test_predict_batch_error_does_not_echo_internals(monkeypatch):
+    from src.api.routes.predict import get_predictor
+
+    predictor = get_predictor()
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("secret /app/models batch path")
+
+    monkeypatch.setattr(predictor, "predict_batch", fail)
+    response = client.post("/predict/batch", json={"transactions": [_payload()]})
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Scoring failed"
+    assert "secret" not in response.text
+
+
+def test_attack_rejects_unknown_scenario():
+    response = client.post("/stream/attack", json={"scenario": "invalid_mode", "num_events": 5})
+    assert response.status_code == 422
+
+
+def test_stream_scenarios_differentiate_normal_from_attacks(tmp_path):
+    import pandas as pd
+    from src.streaming.producer import TransactionStreamGenerator
+
+    sample = pd.DataFrame(
+        {
+            "isFraud": [0, 0, 1, 1],
+            "TransactionAmt": [22.5, 44.0, 999.0, 1200.0],
+            "ProductCD": ["W", "W", "C", "C"],
+            "card1": [1001.0, 1002.0, 8888.0, 9999.0],
+            "addr1": [100.0, 200.0, 300.0, 400.0],
+        }
+    )
+    sample_path = tmp_path / "sample.pkl"
+    sample.to_pickle(sample_path)
+    gen = TransactionStreamGenerator(random_seed=7, sample_path=str(sample_path))
+
+    normal = gen.generate_scenario_burst("normal_traffic", num_events=4)
+    assert all(ev["card1"] in (1001.0, 1002.0) for ev in normal)
+
+    card_test = gen.generate_scenario_burst("card_testing", num_events=5)
+    assert len({(ev["card1"], ev["addr1"]) for ev in card_test}) == 1
+    assert all(ev["TransactionAmt"] < 15.0 for ev in card_test)
+
+    takeover = gen.generate_scenario_burst("account_takeover", num_events=4)
+    assert len({(ev["card1"], ev["addr1"]) for ev in takeover}) == 1
+    assert all(ev["TransactionAmt"] >= 450.0 for ev in takeover)

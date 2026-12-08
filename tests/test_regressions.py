@@ -131,3 +131,30 @@ def test_isolation_forest_scores_outliers_higher():
     assert model.predict_anomaly_score(np.array([[12.0, 12.0, 12.0]]))[0] > float(
         model.predict_anomaly_score(normal).mean()
     )
+
+
+def test_batch_scoring_matches_single_and_deduplicates():
+    tx_id = f"batch_{uuid.uuid4().hex}"
+    tx_a = {
+        "transaction_id": tx_id,
+        "card1": 8123.0,
+        "addr1": 401.0,
+        "TransactionDT": 1200.0,
+        "TransactionAmt": 85.0,
+        "features": {"V14": -1.5, "C1": 2.0},
+    }
+    tx_b = {
+        "card1": 8124.0,
+        "addr1": 402.0,
+        "TransactionDT": 1205.0,
+        "TransactionAmt": 220.0,
+        "features": {"V14": -3.2, "C1": 1.0},
+    }
+    single_a = client.post("/predict?include_shap=false", json=tx_a).json()
+    batch = client.post("/predict/batch", json={"transactions": [tx_a, tx_b, tx_b]}).json()
+
+    assert batch["total_processed"] == 3
+    assert batch["results"][0]["fraud_probability"] == single_a["fraud_probability"]
+    assert batch["results"][0]["decision"] == single_a["decision"]
+    # Missing transaction_id gets distinct generated IDs even within the same millisecond.
+    assert batch["results"][1]["transaction_id"] != batch["results"][2]["transaction_id"]

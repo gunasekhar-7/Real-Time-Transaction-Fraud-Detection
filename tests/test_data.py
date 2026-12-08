@@ -62,3 +62,11 @@ def test_account_proxy_matches_batch_and_single_paths():
 
     df = pd.DataFrame({"card1": [9500.0, 42.0], "addr1": [299.0, np.nan]})
     assert list(build_account_id(df)) == ["9500|299", "42|-1"]
+
+
+@pytest.mark.parametrize("bad_val", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_floats_are_rejected(bad_val):
+    with pytest.raises(Exception, match="finite"):
+        TransactionPayload(card1=bad_val, TransactionAmt=10.0)
+    with pytest.raises(Exception, match="finite"):
+        TransactionPayload(card1=1.0, TransactionAmt=10.0, features={"V14": bad_val})

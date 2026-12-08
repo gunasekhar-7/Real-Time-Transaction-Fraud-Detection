@@ -3,7 +3,12 @@
 import numpy as np
 import pytest
 
-from src.evaluation.metrics import calculate_evaluation_metrics, calibration_report, top_k_capture
+from src.evaluation.metrics import (
+    IsotonicCalibrator,
+    calculate_evaluation_metrics,
+    calibration_report,
+    top_k_capture,
+)
 
 
 def test_top_k_capture_reviews_exactly_the_promised_share():
@@ -58,3 +63,16 @@ def test_calibration_perfect_predictions_have_no_error():
 
     assert report["brier"] == 0.0
     assert report["expected_calibration_error"] == 0.0
+
+
+def test_isotonic_calibrator_roundtrip_and_monotonicity():
+    y = np.array([0, 0, 0, 1, 0, 1, 1, 1])
+    raw = np.array([0.1, 0.2, 0.3, 0.4, 0.5, 0.7, 0.8, 0.9])
+
+    cal = IsotonicCalibrator.fit(raw, y)
+    restored = IsotonicCalibrator.from_dict(cal.to_dict())
+
+    grid = np.linspace(0.0, 1.0, 11)
+    preds = restored.transform(grid)
+    assert np.all(np.diff(preds) >= -1e-9)
+    assert np.isclose(restored.transform_one(0.75), restored.transform(np.array([0.75]))[0])

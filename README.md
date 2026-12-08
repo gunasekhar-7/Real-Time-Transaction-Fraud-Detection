@@ -4,14 +4,14 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.161-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
 [![LightGBM](https://img.shields.io/badge/LightGBM-4.7.0-brightgreen?style=for-the-badge)](https://lightgbm.readthedocs.io/)
 [![Docker](https://img.shields.io/badge/Docker-28.3-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://www.docker.com/)
-[![Tests](https://img.shields.io/badge/Tests-66%20Passed-10b981?style=for-the-badge)](https://pytest.org)
-[![CI](https://img.shields.io/badge/CI-ruff%20%2B%20pytest%20%2B%20Docker-2088FF?style=for-the-badge&logo=githubactions&logoColor=white)](.github/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/Tests-86%20Passed-10b981?style=for-the-badge)](https://pytest.org)
+[![CI](https://github.com/gunasekhar-7/Real-Time-Transaction-Fraud-Detection/actions/workflows/ci.yml/badge.svg)](https://github.com/gunasekhar-7/Real-Time-Transaction-Fraud-Detection/actions/workflows/ci.yml)
 
 A production-shaped fraud scoring service trained on the **IEEE-CIS Fraud Detection**
 dataset. It covers the path from raw transactions to a decision an operator can act
-on: time-based validation, account-level velocity features, a LightGBM champion,
-cost-based decision thresholds, local TreeSHAP explanations, an API with auth and
-rate limits, and a live operator dashboard.
+on: chronological 3-way validation, causal account-level velocity features, a LightGBM
+champion with post-hoc isotonic calibration, cost-based decision thresholds, local
+TreeSHAP explanations, an API with auth and rate limits, and a live operator dashboard.
 
 This is a reference implementation and portfolio project, not a certified
 financial-compliance system. The [limitations](#limitations) section is part of
@@ -27,65 +27,72 @@ describe flagged share and flagged value, not confirmed fraud.*
 
 ## Results
 
-Evaluated on the **last 20% of transactions by `TransactionDT`** — 118,108 rows the
-models never saw, with a 3.441% fraud rate. The split is chronological, not random,
-so adjacent transactions and future behaviour cannot leak into training.
+Trained and evaluated on a strict **chronological 3-way split** by `TransactionDT`:
+- **Train (65%)**: 383,851 rows
+- **Validation (15%)**: 88,581 rows (used for champion selection, isotonic calibration, and cost-threshold optimization)
+- **Test (20%)**: 118,108 untouched rows with a 3.441% fraud rate
 
 | Model | PR-AUC | ROC-AUC | Recall @ top 1% volume | Precision @ top 1% volume |
 | :--- | :---: | :---: | :---: | :---: |
-| **LightGBM (champion)** | **0.5498** | **0.9030** | **0.2569** | **0.8832** |
-| XGBoost | 0.4854 | 0.9016 | 0.2475 | 0.8511 |
-| Isolation Forest (baseline) | 0.0903 | 0.7223 | 0.0030 | 0.0102 |
+| **LightGBM (champion)** | **0.4714** | **0.8682** | **0.2402** | **0.8257** |
+| XGBoost (native categoricals) | 0.4188 | 0.8507 | 0.2274 | 0.7817 |
+| Isolation Forest (baseline) | 0.0850 | 0.7108 | 0.0015 | 0.0051 |
 
-- PR-AUC is the selection metric. A 3.4% positive rate makes ROC-AUC and accuracy
-  look flattering; the champion is chosen by PR-AUC and must beat the base rate.
-- The champion's margin over XGBoost is **+0.0644 PR-AUC**. LightGBM reaches
-  **6.1× the PR-AUC of the unsupervised baseline**.
-- At a 1%-of-volume review budget the champion catches **25.7% of fraud** while
-  **88.3% of reviewed transactions are fraud**.
+- PR-AUC is the selection metric on the validation split (`0.5900` LightGBM vs. `0.5153`
+  XGBoost). A 3.4% positive rate makes ROC-AUC and accuracy look flattering; the
+  champion is chosen on validation PR-AUC and must beat the test base rate.
+- Both LightGBM and XGBoost use native categorical splits (`enable_categorical=True`
+  with shared integer vocabularies for XGBoost), eliminating ordinal bias in the benchmark.
+- The champion's test margin over XGBoost is **+0.0526 PR-AUC**. LightGBM reaches
+  **5.5× the PR-AUC of the unsupervised baseline**.
+- At a 1%-of-volume review budget on the untouched test split, the champion catches
+  **24.0% of fraud** while **82.6% of reviewed transactions are fraud**.
 - The model uses **130 features selected by gain from 242 candidates**, including
-  23 categorical fields encoded as float codes with a shared vocabulary between
-  batch and single-row scoring.
+  23 categorical fields encoded with a shared vocabulary between batch and single-row
+  scoring.
 - Account identity is the proxy `card1|addr1` (**39,974 groups**), because the
   dataset has no customer ID. `card1` alone is issuer-level and would merge many
   unrelated cardholders.
 
 ### Calibration
 
-| Metric | Value |
-| :--- | :---: |
-| Brier score | 0.0223 |
-| Log loss | 0.0931 |
-| Expected calibration error | 0.0109 |
-| Scores exactly 0 or 1 | 0% |
+Raw gradient-boosted scores trained with `scale_pos_weight` are overconfident, so a
+piecewise-linear **IsotonicCalibrator** is fit on the validation split and serialized
+into `models/metadata.json` for online serving:
 
-The top score decile has a mean prediction of 0.960 against an observed fraud rate
-of 0.893, so the highest band is somewhat overconfident. Isotonic calibration was
-measured but not shipped; the error was already low and the extra artifact was not
-worth the operational surface.
+| Metric | Raw LightGBM | Shipped Calibrated |
+| :--- | :---: | :---: |
+| Brier score | 0.0243 | **0.0236** |
+| Log loss | 0.1064 | **0.0999** |
+| Expected calibration error | 0.0107 | **0.0026** (4.1× lower) |
+| Scores exactly 0 or 1 | 0% | 0% |
+
+Calibration aligns predicted probabilities with observed fraud rates across bands
+(e.g., top decile `[0.9, 1.0]` moves from `0.9636` vs `0.8685` observed to `0.9400`
+vs `0.9005` observed) without adding another pickle artifact.
 
 ### Operating point and cost
 
-Serving uses one cost-optimal decline threshold from `models/metadata.json`, split
-into an approve/review band:
+Serving uses the validation-optimized decline threshold (`0.070`) from
+`models/metadata.json`, split into an approve/review band:
 
 | Score | Decision |
 | :--- | :--- |
-| `p < 0.075` | `APPROVE` |
-| `0.075 <= p < 0.150` | `MANUAL_REVIEW` |
-| `p >= 0.150` | `DECLINE` |
+| `p < 0.035` | `APPROVE` |
+| `0.035 <= p < 0.070` | `MANUAL_REVIEW` |
+| `p >= 0.070` | `DECLINE` |
 
-At the 0.150 threshold on the held-out split:
+Evaluating the validation-chosen `0.070` threshold on the untouched test split:
 
 | Metric | Value |
 | :--- | :---: |
-| Review share of traffic | 6.75% (67.5 per 1,000) |
-| Precision / recall at threshold | 33.5% / 65.6% |
-| Fraud dollars prevented | $363,709.76 |
-| Missed fraud dollars | $246,224.58 |
-| False-positive cost | $106,040.00 |
-| Total modeled loss | $405,193.58 |
-| Savings vs. default 0.50 | **$76,261.43** |
+| Review share of traffic | 8.13% (81.3 per 1,000) |
+| Precision / recall at threshold | 26.4% / 62.3% |
+| Fraud dollars prevented | $329,187.27 |
+| Missed fraud dollars | $280,747.07 |
+| False-positive cost | $141,340.00 |
+| Total modeled loss | $479,471.57 |
+| Savings vs. default 0.50 | **$92,677.26** |
 
 The cost model is deliberately explicit: a missed fraud costs the transaction
 amount plus a $25 chargeback fee and $10 brand-damage penalty; a false positive
@@ -101,14 +108,13 @@ transactions across 50 accounts. Times are server-side totals from the response
 
 | Path | p50 | p95 | p99 |
 | :--- | :---: | :---: | :---: |
-| `POST /predict?include_shap=false` | 2.2 ms | 3.5 ms | 5.3 ms |
-| `POST /predict` with TreeSHAP | ~38 ms | ~42 ms | — |
+| `POST /predict?include_shap=false` | 1.70 ms | 2.74 ms | 5.00 ms |
+| `POST /predict` with TreeSHAP (`test_latency.py`) | 24.27 ms | 32.02 ms | — |
 
 Scoring alone meets the 25 ms p95 gate with a wide margin. Explanations are opt-in
-because TreeSHAP costs roughly 25–35 ms on top of scoring; the dashboard requests
-them for the inspector and reports an end-to-end explained latency (31.2 ms
-average in the screenshot run). The test suite asserts explained p95 stays under
-100 ms.
+because TreeSHAP adds ~22–30 ms on top of scoring; the test suite asserts explained
+p95 stays under 100 ms. Batch scoring (`/predict/batch`) extracts causal features
+sequentially and scores uncached rows in a single vectorized LightGBM call.
 
 Throughput is not quoted here on purpose: the bundled load generator shares one
 laptop with the API and tops out near 60 req/s even against a bare uvicorn route,
@@ -233,10 +239,11 @@ node --check frontend/app.js
 .venv/Scripts/python scripts/load_test.py --requests 300 --concurrency 20 --max-p95 25
 ```
 
-The suite has **66 tests** covering ingestion, feature causality, API contracts,
-input bounds, auth, rate limits, state bounds, metrics, SHAP decoding, strict JSON
-serialization and the latency gates. CI runs ruff lint, format check, the frontend
-syntax check, pytest, then a Docker build.
+The suite has **86 tests** covering ingestion, 3-way splits, feature causality and
+out-of-order safety, isotonic calibration, API contracts, finite/input bounds,
+auth, rate-limit probe exemptions, LRU client eviction, state bounds, metrics,
+SHAP decoding, strict JSON serialization and the latency gates. CI runs ruff lint,
+format check, the frontend syntax check, pytest, then a Docker build.
 
 ### 6. Docker
 
@@ -388,7 +395,6 @@ metadata values.
 ├── requirements.txt              # runtime, training and test dependencies
 ├── requirements-dev.txt          # requirements.txt plus ruff
 ├── requirements-serving.txt      # runtime-only dependencies for the image
-├── RESUME_BULLETS.md             # portfolio bullets with the real numbers
 └── run_server.py                 # local dashboard/API launcher
 ```
 
@@ -408,8 +414,9 @@ metadata values.
   velocity history.
 - **The cost model is an assumption set**, not a reconciliation with real
   chargebacks. It is useful for comparing thresholds, not for booking savings.
-- **Calibration is not perfect.** The top score band is overconfident; no isotonic
-  artifact is shipped.
+- **Calibration uses a validation-fit isotonic map.** Probabilities are calibrated
+  via piecewise-linear interpolation stored in `models/metadata.json`; periodic
+  recalibration is still needed as fraud base rates shift.
 - **No drift or retraining loop.** There is no production feedback from
   chargebacks and no scheduled retraining.
 - **The demo WebSocket is unauthenticated** because browsers cannot attach headers
@@ -417,6 +424,3 @@ metadata values.
   API key.
 - **Licensed data is not redistributed.** Download IEEE-CIS from Kaggle yourself;
   `data/` and `models/stream_sample.pkl` are gitignored.
-
-See [RESUME_BULLETS.md](RESUME_BULLETS.md) for portfolio bullets and interview
-talking points built on these same numbers.

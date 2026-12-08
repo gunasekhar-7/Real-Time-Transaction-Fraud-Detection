@@ -4,6 +4,11 @@ version = "1.2.0"
 description = "Production-shaped real-time payment fraud detection service"
 readme = "README.md"
 requires-python = ">=3.11"
+
+[project.urls]
+Homepage = "https://github.com/gunasekhar-7/Real-Time-Transaction-Fraud-Detection"
+Repository = "https://github.com/gunasekhar-7/Real-Time-Transaction-Fraud-Detection"
+Issues = "https://github.com/gunasekhar-7/Real-Time-Transaction-Fraud-Detection/issues"
 dependencies = [
     "fastapi>=0.110.0",
     "uvicorn[standard]>=0.28.0",

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 from contextlib import asynccontextmanager
 
@@ -11,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from src.api.ratelimit import RateLimitMiddleware
-from src.api.routes.metrics import router as metrics_router
+from src.api.routes.metrics import get_cached_metadata, router as metrics_router
 from src.api.routes.predict import get_predictor, router as predict_router
 from src.api.routes.stream import _maybe_stop_producer, router as stream_router
 from src.config import get_settings
@@ -97,10 +96,11 @@ def health_check() -> dict:
 
 
 def _champion_algorithm() -> str:
-    """Read the champion label from metadata instead of hardcoding the model name."""
+    """Read the champion label from cached metadata instead of hardcoding the model name."""
     try:
-        with open(settings.metadata_path, encoding="utf-8") as f:
-            return str(json.load(f).get("champion_algorithm") or "unknown")
+        return str(
+            get_cached_metadata(settings.metadata_path).get("champion_algorithm") or "unknown"
+        )
     except (OSError, ValueError, TypeError):
         return "unknown"
 

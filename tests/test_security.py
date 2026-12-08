@@ -148,3 +148,38 @@ def test_rate_limiter_spoofed_xff_handled():
         _req("127.0.0.1", {"x-forwarded-for": "1.2.3.4, 5.6.7.8, 203.0.113.50"}), ["127.0.0.1"]
     )
     assert ip == "203.0.113.50"
+
+
+def test_rate_limiter_evicts_lru_client():
+    limiter = SlidingWindowLimiter(limit=5, max_clients=2, clock=lambda: 0.0)
+    assert limiter.allow("a")
+    assert limiter.allow("b")
+    assert limiter.allow("a")  # refreshes "a"
+    assert limiter.allow("c")  # should evict "b", not "a"
+
+    assert list(limiter._hits.keys()) == ["a", "c"]
+
+
+def test_rate_limiter_exempts_health_and_prometheus():
+    app = FastAPI()
+    app.add_middleware(RateLimitMiddleware, limit=1)
+
+    @app.get("/health")
+    def health() -> dict:
+        return {"ok": True}
+
+    @app.get("/prometheus")
+    def prom() -> str:
+        return "ok"
+
+    @app.get("/ping")
+    def ping() -> dict:
+        return {"ok": True}
+
+    client = TestClient(app)
+    assert client.get("/ping").status_code == 200
+    assert client.get("/ping").status_code == 429
+    # Probes stay reachable even when the client IP exhausted its /ping budget.
+    assert client.get("/health").status_code == 200
+    assert client.get("/health").status_code == 200
+    assert client.get("/prometheus").status_code == 200

@@ -16,6 +16,7 @@ account's 24h history is capped. On the real data the busiest account peaks at
 
 from __future__ import annotations
 
+from bisect import insort
 from collections import OrderedDict, deque
 from typing import Deque, Dict, Tuple
 
@@ -93,40 +94,85 @@ class SlidingWindowStateAggregator:
 
         stats = self._stats[account_id]
         recent = self._recent_1h[account_id]
+        last_ts = stats["last_ts"]
+        in_order = last_ts is None or timestamp >= last_ts
 
-        # Prune to the windows, then snapshot the past.
-        cutoff_24h = timestamp - self.window_24h_sec
-        while history and history[0][0] < cutoff_24h:
-            history.popleft()
-            self._events -= 1
-        cutoff_1h = timestamp - self.window_1h_sec
-        while recent and recent[0] < cutoff_1h:
-            recent.popleft()
+        if in_order:
+            # Fast path: monotonic timestamp allows O(1) amortized left-pruning.
+            cutoff_24h = timestamp - self.window_24h_sec
+            while history and history[0][0] < cutoff_24h:
+                history.popleft()
+                self._events -= 1
+            cutoff_1h = timestamp - self.window_1h_sec
+            while recent and recent[0] < cutoff_1h:
+                recent.popleft()
 
-        prior_count = stats["count"]
-        if prior_count == 0:
-            secs_since_prev = np.nan
-            amt_vs_mean = np.nan
+            prior_count = stats["count"]
+            if prior_count == 0:
+                secs_since_prev = np.nan
+                amt_vs_mean = np.nan
+            else:
+                secs_since_prev = max(0.0, timestamp - last_ts)
+                mean = stats["total"] / prior_count
+                amt_vs_mean = float(np.clip(amount / max(1.0, mean), 0.01, 50.0))
+
+            features = {
+                "acct_tx_count_1h": float(len(recent)),
+                "acct_tx_count_24h": float(len(history)),
+                "acct_amt_sum_24h": float(sum(a for _, a in history)),
+                "acct_secs_since_prev": secs_since_prev,
+                "acct_amt_vs_mean": amt_vs_mean,
+                "acct_tx_count_prior": float(prior_count),
+                "acct_days_since_first": max(0.0, (timestamp - stats["first_ts"]) / 86400.0),
+                "hour_of_day": (timestamp % 86400.0) / 3600.0,
+                "day_of_week": (timestamp / 86400.0) % 7.0,
+            }
+
+            history.append((timestamp, amount))
+            recent.append(timestamp)
+            self._events += 1
+            stats["last_ts"] = timestamp
         else:
-            secs_since_prev = max(0.0, timestamp - stats["last_ts"])
-            mean = stats["total"] / prior_count
-            amt_vs_mean = float(np.clip(amount / max(1.0, mean), 0.01, 50.0))
+            # Out-of-order path: preserve sorted deques without regressing last_ts
+            # or dropping newer buffered events.
+            cutoff_24h = timestamp - self.window_24h_sec
+            cutoff_1h = timestamp - self.window_1h_sec
+            prior_24h = [(t, a) for t, a in history if cutoff_24h <= t <= timestamp]
+            prior_1h_count = sum(1 for t in recent if cutoff_1h <= t <= timestamp)
+            earlier_ts = [t for t, _ in history if t <= timestamp]
 
-        features = {
-            "acct_tx_count_1h": float(len(recent)),
-            "acct_tx_count_24h": float(len(history)),
-            "acct_amt_sum_24h": float(sum(a for _, a in history)),
-            "acct_secs_since_prev": secs_since_prev,
-            "acct_amt_vs_mean": amt_vs_mean,
-            "acct_tx_count_prior": float(prior_count),
-            "acct_days_since_first": max(0.0, (timestamp - stats["first_ts"]) / 86400.0),
-            "hour_of_day": (timestamp % 86400.0) / 3600.0,
-            "day_of_week": (timestamp / 86400.0) % 7.0,
-        }
+            if not earlier_ts:
+                secs_since_prev = np.nan
+                amt_vs_mean = np.nan
+            else:
+                secs_since_prev = max(0.0, timestamp - earlier_ts[-1])
+                mean = stats["total"] / max(1.0, stats["count"])
+                amt_vs_mean = float(np.clip(amount / max(1.0, mean), 0.01, 50.0))
 
-        history.append((timestamp, amount))
-        recent.append(timestamp)
-        self._events += 1
+            features = {
+                "acct_tx_count_1h": float(prior_1h_count),
+                "acct_tx_count_24h": float(len(prior_24h)),
+                "acct_amt_sum_24h": float(sum(a for _, a in prior_24h)),
+                "acct_secs_since_prev": secs_since_prev,
+                "acct_amt_vs_mean": amt_vs_mean,
+                "acct_tx_count_prior": float(len(earlier_ts)),
+                "acct_days_since_first": max(0.0, (timestamp - stats["first_ts"]) / 86400.0),
+                "hour_of_day": (timestamp % 86400.0) / 3600.0,
+                "day_of_week": (timestamp / 86400.0) % 7.0,
+            }
+
+            hist_list = list(history)
+            insort(hist_list, (timestamp, amount))
+            history.clear()
+            history.extend(hist_list)
+            recent_list = list(recent)
+            insort(recent_list, timestamp)
+            recent.clear()
+            recent.extend(recent_list)
+            self._events += 1
+            if timestamp < stats["first_ts"]:
+                stats["first_ts"] = timestamp
+
         # shortcut: a burst past the cap undercounts the 24h window; raise the cap or
         # move history to a feature store before that becomes reachable in production.
         while len(history) > self.max_events_per_account:
@@ -135,9 +181,8 @@ class SlidingWindowStateAggregator:
         while len(recent) > self.max_events_per_account:
             recent.popleft()
 
-        stats["count"] = prior_count + 1.0
+        stats["count"] = stats["count"] + 1.0
         stats["total"] += amount
-        stats["last_ts"] = timestamp
         return features
 
     def _evict_oldest_account(self) -> None:

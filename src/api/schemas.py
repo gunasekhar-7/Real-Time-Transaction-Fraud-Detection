@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Union
+import math
+from typing import Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -51,6 +52,24 @@ class TransactionPayload(BaseModel):
         description="Remaining vendor columns (C*, D*, M*, V*, id_*); scalar values only",
     )
 
+    @field_validator(
+        "TransactionDT",
+        "TransactionAmt",
+        "card1",
+        "card2",
+        "card3",
+        "card5",
+        "addr1",
+        "addr2",
+        "dist1",
+        "dist2",
+    )
+    @classmethod
+    def _reject_non_finite_scalars(cls, value: Optional[float]) -> Optional[float]:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("numeric fields must be finite (no NaN or Infinity)")
+        return value
+
     @field_validator("features")
     @classmethod
     def _reject_reserved_keys(cls, value: Dict[str, FeatureValue]) -> Dict[str, FeatureValue]:
@@ -60,6 +79,9 @@ class TransactionPayload(BaseModel):
         if reserved:
             names = ", ".join(sorted(reserved))
             raise ValueError(f"features must not contain reserved keys: {names}")
+        for key, item in value.items():
+            if isinstance(item, float) and not math.isfinite(item):
+                raise ValueError(f"features[{key!r}] must be finite (no NaN or Infinity)")
         return value
 
 
@@ -129,7 +151,8 @@ class ThresholdConfig(BaseModel):
 class AttackTriggerRequest(BaseModel):
     """Trigger an attack scenario in the live streaming engine."""
 
-    scenario: str = Field(
-        "card_testing", description="card_testing | account_takeover | burst_fraud | normal_traffic"
+    scenario: Literal["card_testing", "account_takeover", "burst_fraud", "normal_traffic"] = Field(
+        "card_testing",
+        description="card_testing | account_takeover | burst_fraud | normal_traffic",
     )
     num_events: int = Field(20, ge=1, le=200)
